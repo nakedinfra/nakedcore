@@ -931,13 +931,21 @@ is
                      Alloc_RX_Slot (Eng, ID, Has_Buf);
                      if Has_Buf then
                         Slot_ID := Eng.Conns (ID).RX_Slot;
-                        if Slot_ID /= No_RX_Slot then
-                           for Off in 0 .. Take_Len - 1 loop
-                              Eng.RX_Pool (Slot_ID) (Eng.Conns (ID).RX_Used + 1 + Off) :=
-                                Frame (Seg_First + Off);
-                           end loop;
-                           Eng.Conns (ID).RX_Used := Eng.Conns (ID).RX_Used + Take_Len;
-                           Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                        if Slot_ID /= No_RX_Slot
+                          and then Eng.Conns (ID).RX_Used <= RX_Window_Capacity - Take_Len
+                        then
+                           declare
+                              Base_Used : constant Natural := Eng.Conns (ID).RX_Used;
+                           begin
+                              for Off in 0 .. Take_Len - 1 loop
+                                 pragma Loop_Invariant
+                                   (Eng.Conns (ID).RX_Used = Base_Used);
+                                 Eng.RX_Pool (Slot_ID) (Base_Used + 1 + Off) :=
+                                   Frame (Seg_First + Off);
+                              end loop;
+                              Eng.Conns (ID).RX_Used := Base_Used + Take_Len;
+                              Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                           end;
                         end if;
                      end if;
                   end;

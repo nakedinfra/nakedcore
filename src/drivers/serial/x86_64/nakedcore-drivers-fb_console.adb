@@ -385,7 +385,8 @@ package body NakedCore.Drivers.FB_Console is
       FB_Active := False;
 
       if (NC_Boot_Magic and 16#FFFF_FFFF#) /= MB2_Bootloader_Magic
-        or else NC_Boot_Info_Addr = 0
+        or else NC_Boot_Info_Addr < 16#1000#
+        or else NC_Boot_Info_Addr >= Identity_Map_Limit - 16#1000#
       then
          return;
       end if;
