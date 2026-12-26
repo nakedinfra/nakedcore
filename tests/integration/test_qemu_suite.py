@@ -112,6 +112,8 @@ def build_qemu_cmd(
             cmd += ["-global", "virtio-mmio.force-legacy=false"]
         if netdev_arg is not None:
             cmd += ["-netdev", netdev_arg, "-device", "virtio-net-device,netdev=n0"]
+        else:
+            cmd += ["-nic", "none"]
         return cmd, 0
 
 

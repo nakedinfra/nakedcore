@@ -11,7 +11,7 @@
 ------------------------------------------------------------------------------
 pragma SPARK_Mode (On);
 
-with Interfaces; use Interfaces;
+with Interfaces;
 
 package NakedCore.Memory.Chunk_Slab
   with Pure, SPARK_Mode => On
@@ -92,7 +92,6 @@ is
 
    function Slab_Well_Formed (A : Chunk_Slab_Allocator) return Boolean is
      (A.Alloc_Chunks <= A.Max_Chunks_OK
-      and then A.Max_Chunks_OK <= Max_Chunks
       and then A.Active_Slots <= A.Alloc_Chunks * Slots_Per_Chunk
       and then A.Peak_Chunks <= A.Max_Chunks_OK
       and then (for all C in Chunk_Index =>

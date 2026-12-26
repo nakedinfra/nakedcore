@@ -424,7 +424,9 @@ is
                Eng.Conns (C).RTO_Backoff_Ms   := 250;
                Eng.Conns (C).RTO_Deadline_Ms  := Safe_Deadline (Now_Ms, 250);
                Hash_Insert (Eng, C);
-               Eng.Active_Count               := Eng.Active_Count + 1;
+               if Eng.Active_Count < Max_TCP_Connections then
+                  Eng.Active_Count := Eng.Active_Count + 1;
+               end if;
 
                Build_TCP_Segment
                  (IP_Ident    => Eng.IP_Ident,
@@ -592,8 +594,12 @@ is
                      Eng.Conns (C).RTO_Backoff_Ms   := 250;
                      Eng.Conns (C).RTO_Deadline_Ms  := Safe_Deadline (Now_Ms, 250);
                      Hash_Insert (Eng, C);
-                     Eng.Active_Count               := Eng.Active_Count + 1;
-                     Eng.Half_Open_Count            := Eng.Half_Open_Count + 1;
+                     if Eng.Active_Count < Max_TCP_Connections then
+                        Eng.Active_Count := Eng.Active_Count + 1;
+                     end if;
+                     if Eng.Half_Open_Count < Max_TCP_Connections then
+                        Eng.Half_Open_Count := Eng.Half_Open_Count + 1;
+                     end if;
 
                      Build_TCP_Segment
                        (IP_Ident    => Eng.IP_Ident,
@@ -925,12 +931,14 @@ is
                      Alloc_RX_Slot (Eng, ID, Has_Buf);
                      if Has_Buf then
                         Slot_ID := Eng.Conns (ID).RX_Slot;
-                        for Off in 0 .. Take_Len - 1 loop
-                           Eng.RX_Pool (Slot_ID) (Eng.Conns (ID).RX_Used + 1 + Off) :=
-                             Frame (Seg_First + Off);
-                        end loop;
-                        Eng.Conns (ID).RX_Used := Eng.Conns (ID).RX_Used + Take_Len;
-                        Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                        if Slot_ID /= No_RX_Slot then
+                           for Off in 0 .. Take_Len - 1 loop
+                              Eng.RX_Pool (Slot_ID) (Eng.Conns (ID).RX_Used + 1 + Off) :=
+                                Frame (Seg_First + Off);
+                           end loop;
+                           Eng.Conns (ID).RX_Used := Eng.Conns (ID).RX_Used + Take_Len;
+                           Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                        end if;
                      end if;
                   end;
                end if;
@@ -1101,6 +1109,10 @@ is
             return;
          end if;
          TS := Eng.Conns (Conn).TX_Slot;
+         if TS = No_TX_Slot then
+            Status := Status_Would_Block;
+            return;
+         end if;
          for Off in 0 .. P_Len - 1 loop
             Eng.TX_Pool (TS) (1 + Off) := Payload (Payload'First + Off);
          end loop;
@@ -1245,7 +1257,6 @@ is
       end loop;
 
       for C in Connection_ID loop
-         exit when Seen_Active >= Total_Act;
          pragma Loop_Invariant
            (if Has_Retransmit then Out_Len > 0 else Out_Len = 0);
          pragma Loop_Invariant
@@ -1254,8 +1265,9 @@ is
          pragma Loop_Invariant
            (for all K in C .. Connection_ID'Last =>
               Eng.Conns (K).State = Orig_States (K));
+         exit when Seen_Active >= Total_Act;
 
-         if Eng.Conns (C).State /= TCP_Closed then
+         if Eng.Conns (C).State /= TCP_Closed and then Seen_Active < Total_Act then
             Seen_Active := Seen_Active + 1;
          end if;
 

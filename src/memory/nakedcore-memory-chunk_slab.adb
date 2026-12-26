@@ -134,7 +134,7 @@ package body NakedCore.Memory.Chunk_Slab is
          if A.Meta (Target_C) (L).In_Use then
             return;
          end if;
-         if A.Active_Slots >= Natural'Last then
+         if A.Active_Slots = Natural'Last then
             return;
          end if;
 

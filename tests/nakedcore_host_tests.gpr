@@ -23,12 +23,10 @@ project NakedCore_Host_Tests is
       "fuzz",
       "fault_injection");
 
-   --  Exclude bare-metal hardware driver units in host mode
+   --  Exclude bare-metal hardware driver specs in host mode
    for Excluded_Source_Files use
      ("nakedcore-drivers-serial.ads",
-      "nakedcore-drivers-serial.adb",
-      "nakedcore-drivers-virtio-net.ads",
-      "nakedcore-drivers-virtio-net.adb");
+      "nakedcore-drivers-virtio-net.ads");
 
    for Object_Dir use "../build/host_tests/obj";
    for Exec_Dir use "../build/host_tests/bin";
