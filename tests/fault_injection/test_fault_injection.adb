@@ -101,8 +101,12 @@ procedure Test_Fault_Injection is
          Subnet_Mask => (255, 255, 255, 0),
          Gateway_IP  => (10, 0, 2, 1));
 
-      Srv     : Network_Context;
-      Cli     : TCP_Engine;
+      type Ctx_Ptr is access Network_Context;
+      type TCP_Ptr is access TCP_Engine;
+      Srv_P   : constant Ctx_Ptr := new Network_Context;
+      Cli_P   : constant TCP_Ptr := new TCP_Engine;
+      Srv     : Network_Context renames Srv_P.all;
+      Cli     : TCP_Engine renames Cli_P.all;
       C_ID    : Connection_ID;
       S_ID    : Optional_Conn;
       SYN_Pkt : Frame_Buffer;

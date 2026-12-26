@@ -11,8 +11,6 @@
 ------------------------------------------------------------------------------
 pragma SPARK_Mode (On);
 
-with Interfaces;
-
 package NakedCore.Memory.Chunk_Slab
   with Pure, SPARK_Mode => On
 is

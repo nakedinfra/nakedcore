@@ -180,8 +180,12 @@ procedure Test_Unit_Suite is
          Subnet_Mask => (255, 255, 255, 0),
          Gateway_IP  => (10, 0, 2, 1));
 
-      Srv_Stack  : Network_Context;
-      Cli_TCP    : TCP_Engine;
+      type Ctx_Ptr is access Network_Context;
+      type TCP_Ptr is access TCP_Engine;
+      Srv_P      : constant Ctx_Ptr := new Network_Context;
+      Cli_P      : constant TCP_Ptr := new TCP_Engine;
+      Srv_Stack  : Network_Context renames Srv_P.all;
+      Cli_TCP    : TCP_Engine renames Cli_P.all;
       Cli_Conn   : Connection_ID;
       Srv_Conn   : Optional_Conn;
       Wire_A     : Frame_Buffer;

@@ -31,7 +31,9 @@ procedure Test_Fuzz_Parsers is
       return Natural (Shift_Right (PRNG, 32) mod Word_64 (Limit));
    end Rand_Nat;
 
-   Ctx    : Network_Context;
+   type Ctx_Ptr is access Network_Context;
+   Ctx_P  : constant Ctx_Ptr := new Network_Context;
+   Ctx    : Network_Context renames Ctx_P.all;
    Rx_Buf : Frame_Buffer := (others => 0);
    Tx_Buf : Frame_Buffer := (others => 0);
    Tx_Len : Frame_Length;
