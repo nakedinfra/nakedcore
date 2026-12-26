@@ -955,7 +955,7 @@ package body NakedCore.Arch.X86_64.Platform is
             if Worker_Callback /= null then
                Worker_Callback (C);
             end if;
-            for P in 1 .. 64 loop
+            for P in 1 .. 8 loop
                pragma Unreferenced (P);
                CPU_Pause;
             end loop;
