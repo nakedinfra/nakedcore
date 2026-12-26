@@ -25,8 +25,8 @@ is
    Max_TCP_Connections : constant := 1_048_576;
    Max_Half_Open_Syns  : constant := 512;
    RX_Window_Capacity  : constant := 8_192;
-   RX_Pool_Size        : constant := 128;
-   TX_Pool_Size        : constant := 128;
+   RX_Pool_Size        : constant := 512;
+   TX_Pool_Size        : constant := 512;
    Hash_Table_Size     : constant := 2_097_152;
 
    subtype Listener_Slot   is Positive range 1 .. Max_TCP_Listeners;

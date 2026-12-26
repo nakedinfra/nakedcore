@@ -938,18 +938,29 @@ package body NakedCore.Arch.X86_64.Platform is
       Core_Table (C).NUMA_Node   := LAPIC_To_NUMA (Core_Table (C).HW_LAPIC_ID);
       Atomic_Store_64 (Core_Table (C).Online_Flag'Address, 1);
 
-      loop
-         declare
-            Prev : constant Unsigned_64 :=
-              Atomic_Fetch_Add_64 (Core_Table (C).Loop_Ticks'Address, 1);
-            pragma Unreferenced (Prev);
-         begin
+      declare
+         Spin_Cnt : Unsigned_64 := 0;
+      begin
+         loop
+            Spin_Cnt := Spin_Cnt + 1;
+            if (Spin_Cnt and 16#FF#) = 0 then
+               declare
+                  Prev : constant Unsigned_64 :=
+                    Atomic_Fetch_Add_64 (Core_Table (C).Loop_Ticks'Address, 256);
+                  pragma Unreferenced (Prev);
+               begin
+                  null;
+               end;
+            end if;
             if Worker_Callback /= null then
                Worker_Callback (C);
             end if;
-         end;
-         CPU_Pause;
-      end loop;
+            for P in 1 .. 64 loop
+               pragma Unreferenced (P);
+               CPU_Pause;
+            end loop;
+         end loop;
+      end;
    end AP_Entry_C;
 
    procedure Start_Application_Processors
