@@ -33,7 +33,19 @@ mb2_header_start:
     .long MB2_HDR_LEN
     .long MB2_CHECKSUM
 
+    /* Framebuffer request tag (type=5, flags=1 optional, size=20)
+     * Requests a 1024x768x32 linear RGB GOP framebuffer from GRUB2 when
+     * available; optional so PVH / headless / serial-only boots succeed. */
+    .align 8
+    .word 5
+    .word 1
+    .long 20
+    .long 1024
+    .long 768
+    .long 32
+
     /* End tag (type=0, flags=0, size=8) */
+    .align 8
     .word 0
     .word 0
     .long 8

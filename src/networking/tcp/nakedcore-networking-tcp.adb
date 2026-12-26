@@ -8,8 +8,9 @@ is
 
    Max_Retransmissions : constant := 5;
    Time_Wait_Duration  : constant Word_64 := 2_000;
-   Syn_Rcvd_Timeout    : constant Word_64 := 5_000;
-   Idle_Conn_Timeout   : constant Word_64 := 60_000;
+   Syn_Rcvd_Timeout    : constant Word_64 := 2_000;
+   Idle_Conn_Timeout   : constant Word_64 := 300_000;
+   Max_Hash_Probe      : constant := 64;
 
    function Seq_LT (A, B : Word_32) return Boolean is
      (((A - B) and 16#8000_0000#) /= 0);
@@ -39,11 +40,204 @@ is
       Slot.RTO_Backoff_Ms   := 250;
       Slot.Retransmits      := 0;
       Slot.RX_Used          := 0;
-      Slot.RX_Buf           := (others => 0);
+      Slot.RX_Slot          := No_RX_Slot;
       Slot.TX_Data_Seq      := 0;
       Slot.TX_Unacked_Len   := 0;
-      Slot.TX_Buf           := (others => 0);
+      Slot.TX_Slot          := No_TX_Slot;
    end Reset_Conn_Slot;
+
+   function Hash_Tuple
+     (Remote_IP   : IPv4_Address;
+      Remote_Port : Port_Number;
+      Local_Port  : Port_Number) return Hash_Index
+   is
+      H : Word_32 :=
+        Word_32 (Remote_IP (1))
+        xor Shift_Left (Word_32 (Remote_IP (2)), 8)
+        xor Shift_Left (Word_32 (Remote_IP (3)), 16)
+        xor Shift_Left (Word_32 (Remote_IP (4)), 24);
+   begin
+      H := H xor Shift_Left (Word_32 (Remote_Port), 16) xor Word_32 (Local_Port);
+      H := (H xor Shift_Right (H, 11)) * 16#9E37_79B1#;
+      return Hash_Index (Natural (H and Word_32 (Hash_Table_Size - 1)));
+   end Hash_Tuple;
+
+   procedure Hash_Insert
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID)
+   is
+      Start : constant Hash_Index :=
+        Hash_Tuple
+          (Eng.Conns (Conn).Remote_IP,
+           Eng.Conns (Conn).Remote_Port,
+           Eng.Conns (Conn).Local_Port);
+      Idx   : Hash_Index;
+   begin
+      for Probe in 0 .. Hash_Table_Size - 1 loop
+         Idx := Hash_Index ((Start + Probe) mod Hash_Table_Size);
+         if Eng.Hash_Table (Idx) = No_Connection
+           or else Eng.Hash_Table (Idx) = Conn
+         then
+            Eng.Hash_Table (Idx) := Conn;
+            return;
+         end if;
+      end loop;
+   end Hash_Insert;
+
+   procedure Hash_Remove
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID)
+   is
+      Start : constant Hash_Index :=
+        Hash_Tuple
+          (Eng.Conns (Conn).Remote_IP,
+           Eng.Conns (Conn).Remote_Port,
+           Eng.Conns (Conn).Local_Port);
+      Idx   : Hash_Index;
+   begin
+      for Probe in 0 .. Hash_Table_Size - 1 loop
+         Idx := Hash_Index ((Start + Probe) mod Hash_Table_Size);
+         if Eng.Hash_Table (Idx) = Conn then
+            Eng.Hash_Table (Idx) := No_Connection;
+            return;
+         end if;
+      end loop;
+   end Hash_Remove;
+
+   function Hash_Lookup
+     (Eng         : TCP_Engine;
+      Remote_IP   : IPv4_Address;
+      Remote_Port : Port_Number;
+      Local_Port  : Port_Number) return Optional_Conn
+   is
+      Start : constant Hash_Index := Hash_Tuple (Remote_IP, Remote_Port, Local_Port);
+      Idx   : Hash_Index;
+      CID   : Optional_Conn;
+   begin
+      for Probe in 0 .. Max_Hash_Probe - 1 loop
+         Idx := Hash_Index ((Start + Probe) mod Hash_Table_Size);
+         CID := Eng.Hash_Table (Idx);
+         if CID /= No_Connection
+           and then Eng.Conns (CID).State /= TCP_Closed
+           and then Eng.Conns (CID).Local_Port = Local_Port
+           and then Eng.Conns (CID).Remote_Port = Remote_Port
+           and then Eng.Conns (CID).Remote_IP = Remote_IP
+         then
+            return CID;
+         end if;
+      end loop;
+      return No_Connection;
+   end Hash_Lookup;
+
+   procedure Free_RX_Slot
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID)
+   is
+      S : constant RX_Slot_ID := Eng.Conns (Conn).RX_Slot;
+   begin
+      if S /= No_RX_Slot then
+         Eng.RX_Pool_Used (S) := False;
+         Eng.Conns (Conn).RX_Slot := No_RX_Slot;
+      end if;
+      Eng.Conns (Conn).RX_Used := 0;
+   end Free_RX_Slot;
+
+   procedure Alloc_RX_Slot
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID;
+      Ok   : out Boolean)
+   is
+   begin
+      if Eng.Conns (Conn).RX_Slot /= No_RX_Slot then
+         Ok := True;
+         return;
+      end if;
+      for S in RX_Pool_Index loop
+         if not Eng.RX_Pool_Used (S) then
+            Eng.RX_Pool_Used (S)     := True;
+            Eng.Conns (Conn).RX_Slot := S;
+            Eng.Conns (Conn).RX_Used := 0;
+            Ok                       := True;
+            return;
+         end if;
+      end loop;
+      Ok := False;
+   end Alloc_RX_Slot;
+
+   procedure Free_TX_Slot
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID)
+   is
+      S : constant TX_Slot_ID := Eng.Conns (Conn).TX_Slot;
+   begin
+      if S /= No_TX_Slot then
+         Eng.TX_Pool_Used (S) := False;
+         Eng.Conns (Conn).TX_Slot := No_TX_Slot;
+      end if;
+      Eng.Conns (Conn).TX_Unacked_Len := 0;
+   end Free_TX_Slot;
+
+   procedure Alloc_TX_Slot
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID;
+      Ok   : out Boolean)
+   is
+   begin
+      if Eng.Conns (Conn).TX_Slot /= No_TX_Slot then
+         Ok := True;
+         return;
+      end if;
+      for S in TX_Pool_Index loop
+         if not Eng.TX_Pool_Used (S) then
+            Eng.TX_Pool_Used (S)     := True;
+            Eng.Conns (Conn).TX_Slot := S;
+            Ok                       := True;
+            return;
+         end if;
+      end loop;
+      Ok := False;
+   end Alloc_TX_Slot;
+
+   procedure Close_And_Free_Slot
+     (Eng  : in out TCP_Engine;
+      Conn : Connection_ID)
+     with Post => Eng.Conns (Conn).State = TCP_Closed
+   is
+   begin
+      if Eng.Conns (Conn).State /= TCP_Closed then
+         if Eng.Conns (Conn).State = TCP_Syn_Received
+           and then Eng.Half_Open_Count > 0
+         then
+            Eng.Half_Open_Count := Eng.Half_Open_Count - 1;
+         end if;
+         Hash_Remove (Eng, Conn);
+         if Eng.Active_Count > 0 then
+            Eng.Active_Count := Eng.Active_Count - 1;
+         end if;
+      end if;
+      Free_RX_Slot (Eng, Conn);
+      Free_TX_Slot (Eng, Conn);
+      Reset_Conn_Slot (Eng.Conns (Conn));
+      Eng.Free_Hint := Conn;
+   end Close_And_Free_Slot;
+
+   procedure Find_Free_Slot
+     (Eng   : in out TCP_Engine;
+      Slot  : out Optional_Conn)
+   is
+      Start : constant Natural := Natural (Eng.Free_Hint) - 1;
+      Idx   : Connection_ID;
+   begin
+      for Off in 0 .. Max_TCP_Connections - 1 loop
+         Idx := Connection_ID (((Start + Off) mod Max_TCP_Connections) + 1);
+         if Eng.Conns (Idx).State = TCP_Closed then
+            Eng.Free_Hint := Connection_ID ((Natural (Idx) mod Max_TCP_Connections) + 1);
+            Slot          := Idx;
+            return;
+         end if;
+      end loop;
+      Slot := No_Connection;
+   end Find_Free_Slot;
 
    procedure Build_TCP_Segment
      (IP_Ident    : in out Word_16;
@@ -119,10 +313,21 @@ is
 
    procedure Initialize (Eng : in out TCP_Engine) is
    begin
-      Eng.IP_Ident     := 1_000;
-      Eng.ISN_Counter  := 16#1357_9BDF#;
-      Eng.Active_Count := 0;
-      Eng.Listeners    := (others => <>);
+      Eng.IP_Ident        := 1_000;
+      Eng.ISN_Counter     := 16#1357_9BDF#;
+      Eng.Active_Count    := 0;
+      Eng.Half_Open_Count := 0;
+      Eng.Free_Hint       := 1;
+      Eng.Listeners       := (others => <>);
+      for H in Hash_Index loop
+         Eng.Hash_Table (H) := No_Connection;
+      end loop;
+      for S in RX_Pool_Index loop
+         Eng.RX_Pool_Used (S) := False;
+      end loop;
+      for S in TX_Pool_Index loop
+         Eng.TX_Pool_Used (S) := False;
+      end loop;
       for C in Connection_ID loop
          pragma Loop_Invariant
            (for all K in 1 .. C - 1 => Eng.Conns (K).State = TCP_Closed);
@@ -196,45 +401,54 @@ is
          return;
       end if;
 
-      for C in Connection_ID loop
-         if Eng.Conns (C).State = TCP_Closed then
-            ISS             := Next_ISN (Eng, Now_Ms);
-            Eng.ISN_Counter := ISS;
+      declare
+         Free_Slot : Optional_Conn;
+      begin
+         Find_Free_Slot (Eng, Free_Slot);
+         if Free_Slot /= No_Connection then
+            declare
+               C : constant Connection_ID := Free_Slot;
+            begin
+               ISS             := Next_ISN (Eng, Now_Ms);
+               Eng.ISN_Counter := ISS;
 
-            Reset_Conn_Slot (Eng.Conns (C));
-            Eng.Conns (C).State            := TCP_Syn_Sent;
-            Eng.Conns (C).Local_Port       := Local_Port;
-            Eng.Conns (C).Remote_Port      := Remote_Port;
-            Eng.Conns (C).Remote_IP        := Remote_IP;
-            Eng.Conns (C).Remote_MAC       := Remote_MAC;
-            Eng.Conns (C).SND_UNA          := ISS;
-            Eng.Conns (C).SND_NXT          := ISS + 1;
-            Eng.Conns (C).Last_Activity_Ms := Now_Ms;
-            Eng.Conns (C).RTO_Backoff_Ms   := 250;
-            Eng.Conns (C).RTO_Deadline_Ms  := Safe_Deadline (Now_Ms, 250);
+               Reset_Conn_Slot (Eng.Conns (C));
+               Eng.Conns (C).State            := TCP_Syn_Sent;
+               Eng.Conns (C).Local_Port       := Local_Port;
+               Eng.Conns (C).Remote_Port      := Remote_Port;
+               Eng.Conns (C).Remote_IP        := Remote_IP;
+               Eng.Conns (C).Remote_MAC       := Remote_MAC;
+               Eng.Conns (C).SND_UNA          := ISS;
+               Eng.Conns (C).SND_NXT          := ISS + 1;
+               Eng.Conns (C).Last_Activity_Ms := Now_Ms;
+               Eng.Conns (C).RTO_Backoff_Ms   := 250;
+               Eng.Conns (C).RTO_Deadline_Ms  := Safe_Deadline (Now_Ms, 250);
+               Hash_Insert (Eng, C);
+               Eng.Active_Count               := Eng.Active_Count + 1;
 
-            Build_TCP_Segment
-              (IP_Ident    => Eng.IP_Ident,
-               Cfg         => Cfg,
-               Dst_MAC     => Remote_MAC,
-               Dst_IP      => Remote_IP,
-               Src_Port    => Local_Port,
-               Dst_Port    => Remote_Port,
-               Seq_Num     => ISS,
-               Ack_Num     => 0,
-               Flags       => TCP_Flag_SYN,
-               Window_Size => Word_16 (RX_Window_Capacity),
-               Payload     => Empty_Buf,
-               Payload_Len => 0,
-               Out_Frame   => Out_Frame,
-               Out_Len     => Out_Len);
+               Build_TCP_Segment
+                 (IP_Ident    => Eng.IP_Ident,
+                  Cfg         => Cfg,
+                  Dst_MAC     => Remote_MAC,
+                  Dst_IP      => Remote_IP,
+                  Src_Port    => Local_Port,
+                  Dst_Port    => Remote_Port,
+                  Seq_Num     => ISS,
+                  Ack_Num     => 0,
+                  Flags       => TCP_Flag_SYN,
+                  Window_Size => Word_16 (RX_Window_Capacity),
+                  Payload     => Empty_Buf,
+                  Payload_Len => 0,
+                  Out_Frame   => Out_Frame,
+                  Out_Len     => Out_Len);
 
-            Conn_Out  := C;
-            Has_Frame := True;
-            Status    := Status_OK;
-            return;
+               Conn_Out  := C;
+               Has_Frame := True;
+               Status    := Status_OK;
+               return;
+            end;
          end if;
-      end loop;
+      end;
 
       Status := Status_Capacity_Reached;
    end Connect;
@@ -337,17 +551,8 @@ is
          return;
       end if;
 
-      --  1. Match existing 4-tuple connection
-      for C in Connection_ID loop
-         if Eng.Conns (C).State /= TCP_Closed
-           and then Eng.Conns (C).Local_Port = Dst_Port
-           and then Eng.Conns (C).Remote_Port = Src_Port
-           and then Eng.Conns (C).Remote_IP = IP_Hdr.Src_IP
-         then
-            Match_ID := C;
-            exit;
-         end if;
-      end loop;
+      --  1. O(1) hash lookup for existing 4-tuple connection
+      Match_ID := Hash_Lookup (Eng, IP_Hdr.Src_IP, Src_Port, Dst_Port);
 
       --  2. No existing 4-tuple: handle passive LISTEN or send RFC RST
       if Match_ID = No_Connection then
@@ -357,10 +562,20 @@ is
          end if;
 
          if Is_Listening (Eng, Dst_Port) and then Has_SYN and then not Has_ACK then
-            for C in Connection_ID loop
-               if Eng.Conns (C).State = TCP_Closed then
+            --  Admission control: cap concurrent half-open SYN_RECEIVED slots
+            if Eng.Half_Open_Count >= Max_Half_Open_Syns then
+               Status := Status_Capacity_Reached;
+               return;
+            end if;
+
+            declare
+               Free_Slot : Optional_Conn;
+            begin
+               Find_Free_Slot (Eng, Free_Slot);
+               if Free_Slot /= No_Connection then
                   declare
-                     ISS : constant Word_32 := Next_ISN (Eng, Now_Ms);
+                     C   : constant Connection_ID := Free_Slot;
+                     ISS : constant Word_32       := Next_ISN (Eng, Now_Ms);
                   begin
                      Eng.ISN_Counter := ISS;
                      Reset_Conn_Slot (Eng.Conns (C));
@@ -376,6 +591,9 @@ is
                      Eng.Conns (C).Last_Activity_Ms := Now_Ms;
                      Eng.Conns (C).RTO_Backoff_Ms   := 250;
                      Eng.Conns (C).RTO_Deadline_Ms  := Safe_Deadline (Now_Ms, 250);
+                     Hash_Insert (Eng, C);
+                     Eng.Active_Count               := Eng.Active_Count + 1;
+                     Eng.Half_Open_Count            := Eng.Half_Open_Count + 1;
 
                      Build_TCP_Segment
                        (IP_Ident    => Eng.IP_Ident,
@@ -398,7 +616,7 @@ is
                      return;
                   end;
                end if;
-            end loop;
+            end;
 
             Status := Status_Capacity_Reached;
             return;
@@ -474,7 +692,7 @@ is
 
             if Has_RST then
                if Has_ACK then
-                  Reset_Conn_Slot (Eng.Conns (ID));
+                  Close_And_Free_Slot (Eng, ID);
                end if;
                Status := Status_OK;
                return;
@@ -533,7 +751,7 @@ is
          --  3b. All synchronized / post-SYN states
          if Has_RST then
             if Seq_Num = Eng.Conns (ID).RCV_NXT then
-               Reset_Conn_Slot (Eng.Conns (ID));
+               Close_And_Free_Slot (Eng, ID);
             end if;
             Status := Status_OK;
             return;
@@ -591,6 +809,9 @@ is
                Eng.Conns (ID).SND_UNA         := Ack_Num;
                Eng.Conns (ID).RTO_Deadline_Ms := 0;
                Eng.Conns (ID).Retransmits     := 0;
+               if Eng.Half_Open_Count > 0 then
+                  Eng.Half_Open_Count := Eng.Half_Open_Count - 1;
+               end if;
                Eng.Conns (ID).State           := TCP_Established;
             else
                Build_TCP_Segment
@@ -618,7 +839,7 @@ is
             then
                Eng.Conns (ID).SND_UNA := Ack_Num;
                if Eng.Conns (ID).SND_UNA = Eng.Conns (ID).SND_NXT then
-                  Eng.Conns (ID).TX_Unacked_Len  := 0;
+                  Free_TX_Slot (Eng, ID);
                   Eng.Conns (ID).RTO_Deadline_Ms := 0;
                   Eng.Conns (ID).Retransmits     := 0;
                end if;
@@ -658,7 +879,7 @@ is
          elsif Eng.Conns (ID).State = TCP_Last_Ack
            and then Eng.Conns (ID).SND_UNA = Eng.Conns (ID).SND_NXT
          then
-            Reset_Conn_Slot (Eng.Conns (ID));
+            Close_And_Free_Slot (Eng, ID);
             Status := Status_OK;
             return;
          end if;
@@ -697,12 +918,21 @@ is
               and then Eng.Conns (ID).State in TCP_Established | TCP_Fin_Wait_1 | TCP_Fin_Wait_2
             then
                if Take_Len > 0 then
-                  for Off in 0 .. Take_Len - 1 loop
-                     Eng.Conns (ID).RX_Buf (Eng.Conns (ID).RX_Used + 1 + Off) :=
-                       Frame (Seg_First + Off);
-                  end loop;
-                  Eng.Conns (ID).RX_Used := Eng.Conns (ID).RX_Used + Take_Len;
-                  Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                  declare
+                     Has_Buf : Boolean;
+                     Slot_ID : RX_Slot_ID;
+                  begin
+                     Alloc_RX_Slot (Eng, ID, Has_Buf);
+                     if Has_Buf then
+                        Slot_ID := Eng.Conns (ID).RX_Slot;
+                        for Off in 0 .. Take_Len - 1 loop
+                           Eng.RX_Pool (Slot_ID) (Eng.Conns (ID).RX_Used + 1 + Off) :=
+                             Frame (Seg_First + Off);
+                        end loop;
+                        Eng.Conns (ID).RX_Used := Eng.Conns (ID).RX_Used + Take_Len;
+                        Eng.Conns (ID).RCV_NXT := Eng.Conns (ID).RCV_NXT + Word_32 (Take_Len);
+                     end if;
+                  end;
                end if;
                Need_Ack := True;
             end if;
@@ -786,24 +1016,40 @@ is
          return;
       end if;
 
+      if Eng.Conns (Conn).RX_Slot = No_RX_Slot then
+         Bytes_Read  := 0;
+         EOF_Reached := Eng.Conns (Conn).Peer_FIN_Seen;
+         Status      := (if EOF_Reached then Status_OK else Status_Would_Block);
+         return;
+      end if;
+
       Take  := (if Avail <= Dst_Buf'Length then Avail else Dst_Buf'Length);
       Rem_B := Avail - Take;
 
-      for Off in 0 .. Take - 1 loop
-         Dst_Buf (Dst_Buf'First + Off) := Eng.Conns (Conn).RX_Buf (1 + Off);
-      end loop;
-
-      if Rem_B > 0 then
-         for Off in 0 .. Rem_B - 1 loop
-            Eng.Conns (Conn).RX_Buf (1 + Off) :=
-              Eng.Conns (Conn).RX_Buf (1 + Take + Off);
+      declare
+         Slot_ID : constant RX_Pool_Index := Eng.Conns (Conn).RX_Slot;
+      begin
+         for Off in 0 .. Take - 1 loop
+            Dst_Buf (Dst_Buf'First + Off) := Eng.RX_Pool (Slot_ID) (1 + Off);
          end loop;
-      end if;
-      for Z in Rem_B + 1 .. Avail loop
-         Eng.Conns (Conn).RX_Buf (Z) := 0;
-      end loop;
 
-      Eng.Conns (Conn).RX_Used := Rem_B;
+         if Rem_B > 0 then
+            for Off in 0 .. Rem_B - 1 loop
+               Eng.RX_Pool (Slot_ID) (1 + Off) :=
+                 Eng.RX_Pool (Slot_ID) (1 + Take + Off);
+            end loop;
+            for Z in Rem_B + 1 .. Avail loop
+               Eng.RX_Pool (Slot_ID) (Z) := 0;
+            end loop;
+            Eng.Conns (Conn).RX_Used := Rem_B;
+         else
+            --  Return buffer immediately to shared pool when connection goes idle
+            for Z in 1 .. Avail loop
+               Eng.RX_Pool (Slot_ID) (Z) := 0;
+            end loop;
+            Free_RX_Slot (Eng, Conn);
+         end if;
+      end;
       Bytes_Read  := Take;
       EOF_Reached := (Rem_B = 0 and then Eng.Conns (Conn).Peer_FIN_Seen);
       Status      := Status_OK;
@@ -845,9 +1091,20 @@ is
       end if;
 
       Seq := Eng.Conns (Conn).SND_NXT;
-      for Off in 0 .. P_Len - 1 loop
-         Eng.Conns (Conn).TX_Buf (1 + Off) := Payload (Payload'First + Off);
-      end loop;
+      declare
+         Has_TX : Boolean;
+         TS     : TX_Slot_ID;
+      begin
+         Alloc_TX_Slot (Eng, Conn, Has_TX);
+         if not Has_TX then
+            Status := Status_Would_Block;
+            return;
+         end if;
+         TS := Eng.Conns (Conn).TX_Slot;
+         for Off in 0 .. P_Len - 1 loop
+            Eng.TX_Pool (TS) (1 + Off) := Payload (Payload'First + Off);
+         end loop;
+      end;
       Eng.Conns (Conn).TX_Data_Seq      := Seq;
       Eng.Conns (Conn).TX_Unacked_Len   := P_Len;
       Eng.Conns (Conn).SND_NXT          := Seq + Word_32 (P_Len);
@@ -899,7 +1156,7 @@ is
             Status := Status_Invalid_State;
 
          when TCP_Listen | TCP_Syn_Sent =>
-            Reset_Conn_Slot (Eng.Conns (Conn));
+            Close_And_Free_Slot (Eng, Conn);
             Status := Status_OK;
 
          when TCP_Syn_Received | TCP_Established =>
@@ -970,10 +1227,16 @@ is
       Empty_Buf : constant Byte_Array (1 .. 1) := (1 => 0);
       Orig_States : array (Connection_ID) of TCP_State :=
         (others => TCP_Closed) with Ghost;
+      Seen_Active : Natural := 0;
+      Total_Act   : constant Natural := Eng.Active_Count;
    begin
       Out_Frame      := (others => 0);
       Out_Len        := 0;
       Has_Retransmit := False;
+
+      if Total_Act = 0 then
+         return;
+      end if;
 
       for C in Connection_ID loop
          pragma Loop_Invariant
@@ -982,6 +1245,7 @@ is
       end loop;
 
       for C in Connection_ID loop
+         exit when Seen_Active >= Total_Act;
          pragma Loop_Invariant
            (if Has_Retransmit then Out_Len > 0 else Out_Len = 0);
          pragma Loop_Invariant
@@ -991,11 +1255,15 @@ is
            (for all K in C .. Connection_ID'Last =>
               Eng.Conns (K).State = Orig_States (K));
 
+         if Eng.Conns (C).State /= TCP_Closed then
+            Seen_Active := Seen_Active + 1;
+         end if;
+
          if Eng.Conns (C).State = TCP_Time_Wait then
             if Eng.Conns (C).RTO_Deadline_Ms /= 0
               and then Now_Ms >= Eng.Conns (C).RTO_Deadline_Ms
             then
-               Reset_Conn_Slot (Eng.Conns (C));
+               Close_And_Free_Slot (Eng, C);
             end if;
 
          elsif Eng.Conns (C).State /= TCP_Closed
@@ -1006,19 +1274,19 @@ is
               and then Now_Ms > Eng.Conns (C).Last_Activity_Ms
               and then Now_Ms - Eng.Conns (C).Last_Activity_Ms > Syn_Rcvd_Timeout
             then
-               Reset_Conn_Slot (Eng.Conns (C));
+               Close_And_Free_Slot (Eng, C);
 
             elsif Now_Ms > Eng.Conns (C).Last_Activity_Ms
               and then Now_Ms - Eng.Conns (C).Last_Activity_Ms > Idle_Conn_Timeout
             then
-               Reset_Conn_Slot (Eng.Conns (C));
+               Close_And_Free_Slot (Eng, C);
 
             elsif not Has_Retransmit
               and then Eng.Conns (C).RTO_Deadline_Ms /= 0
               and then Now_Ms >= Eng.Conns (C).RTO_Deadline_Ms
             then
                if Eng.Conns (C).Retransmits >= Max_Retransmissions then
-                  Reset_Conn_Slot (Eng.Conns (C));
+                  Close_And_Free_Slot (Eng, C);
                else
                   Eng.Conns (C).Retransmits := Eng.Conns (C).Retransmits + 1;
                   if Eng.Conns (C).RTO_Backoff_Ms <= 4_000 then
@@ -1065,8 +1333,10 @@ is
 
                   elsif Eng.Conns (C).TX_Unacked_Len > 0
                     and then Eng.Conns (C).SND_UNA = Eng.Conns (C).TX_Data_Seq
+                    and then Eng.Conns (C).TX_Slot /= No_TX_Slot
                   then
                      declare
+                        TS    : constant TX_Pool_Index := Eng.Conns (C).TX_Slot;
                         ULen  : constant Positive := Eng.Conns (C).TX_Unacked_Len;
                         Flgs  : constant Byte :=
                           TCP_Flag_PSH or TCP_Flag_ACK
@@ -1083,7 +1353,7 @@ is
                            Ack_Num     => Eng.Conns (C).RCV_NXT,
                            Flags       => Flgs,
                            Window_Size => Advertised_Window (Eng.Conns (C)),
-                           Payload     => Eng.Conns (C).TX_Buf,
+                           Payload     => Eng.TX_Pool (TS),
                            Payload_Len => ULen,
                            Out_Frame   => Out_Frame,
                            Out_Len     => Out_Len);

@@ -22,13 +22,24 @@ is
    TCP_Flag_ACK : constant Byte := 16#10#;
 
    Max_TCP_Listeners   : constant := 8;
-   Max_TCP_Connections : constant := 12;
-   RX_Window_Capacity  : constant := 4_096;
+   Max_TCP_Connections : constant := 1_048_576;
+   Max_Half_Open_Syns  : constant := 512;
+   RX_Window_Capacity  : constant := 8_192;
+   RX_Pool_Size        : constant := 128;
+   TX_Pool_Size        : constant := 128;
+   Hash_Table_Size     : constant := 2_097_152;
 
    subtype Listener_Slot   is Positive range 1 .. Max_TCP_Listeners;
    subtype Connection_ID   is Positive range 1 .. Max_TCP_Connections;
    subtype Optional_Conn   is Natural  range 0 .. Max_TCP_Connections;
+   subtype RX_Slot_ID      is Natural  range 0 .. RX_Pool_Size;
+   subtype RX_Pool_Index   is Positive range 1 .. RX_Pool_Size;
+   subtype TX_Slot_ID      is Natural  range 0 .. TX_Pool_Size;
+   subtype TX_Pool_Index   is Positive range 1 .. TX_Pool_Size;
+   subtype Hash_Index      is Natural  range 0 .. Hash_Table_Size - 1;
    No_Connection : constant Optional_Conn := 0;
+   No_RX_Slot    : constant RX_Slot_ID    := 0;
+   No_TX_Slot    : constant TX_Slot_ID    := 0;
 
    subtype RX_Byte_Count is Natural  range 0 .. RX_Window_Capacity;
    subtype RX_Byte_Index is Positive range 1 .. RX_Window_Capacity;
@@ -102,20 +113,34 @@ is
       RTO_Backoff_Ms   : Word_64                      := 250;
       Retransmits      : Natural                      := 0;
       RX_Used          : RX_Byte_Count                := 0;
-      RX_Buf           : Byte_Array (RX_Byte_Index)   := (others => 0);
+      RX_Slot          : RX_Slot_ID                   := No_RX_Slot;
       TX_Data_Seq      : Word_32                      := 0;
       TX_Unacked_Len   : TX_Byte_Count                := 0;
-      TX_Buf           : Byte_Array (TX_Byte_Index)   := (others => 0);
+      TX_Slot          : TX_Slot_ID                   := No_TX_Slot;
    end record;
 
    type Connection_Table is array (Connection_ID) of TCP_Connection;
+   subtype RX_Buffer_Block is Byte_Array (RX_Byte_Index);
+   type RX_Pool_Array      is array (RX_Pool_Index) of RX_Buffer_Block;
+   type RX_Pool_Used_Arr   is array (RX_Pool_Index) of Boolean;
+   subtype TX_Buffer_Block is Byte_Array (TX_Byte_Index);
+   type TX_Pool_Array      is array (TX_Pool_Index) of TX_Buffer_Block;
+   type TX_Pool_Used_Arr   is array (TX_Pool_Index) of Boolean;
+   type Conn_Hash_Table  is array (Hash_Index) of Optional_Conn;
 
    type TCP_Engine is record
-      IP_Ident      : Word_16          := 1_000;
-      ISN_Counter   : Word_32          := 16#1357_9BDF#;
-      Active_Count  : Natural          := 0;
-      Listeners     : Listener_Table   := (others => <>);
-      Conns         : Connection_Table := (others => <>);
+      IP_Ident        : Word_16          := 1_000;
+      ISN_Counter     : Word_32          := 16#1357_9BDF#;
+      Active_Count    : Natural          := 0;
+      Half_Open_Count : Natural          := 0;
+      Free_Hint       : Connection_ID    := 1;
+      Listeners       : Listener_Table   := (others => <>);
+      Conns           : Connection_Table := (others => <>);
+      Hash_Table      : Conn_Hash_Table  := (others => No_Connection);
+      RX_Pool_Used    : RX_Pool_Used_Arr := (others => False);
+      RX_Pool         : RX_Pool_Array    := (others => (others => 0));
+      TX_Pool_Used    : TX_Pool_Used_Arr := (others => False);
+      TX_Pool         : TX_Pool_Array    := (others => (others => 0));
    end record;
 
    procedure Initialize (Eng : in out TCP_Engine)

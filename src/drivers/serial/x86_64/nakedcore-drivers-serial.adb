@@ -1,7 +1,8 @@
 pragma SPARK_Mode (Off);
 
-with Interfaces;               use Interfaces;
-with NakedCore.Arch.X86_64.IO; use NakedCore.Arch.X86_64.IO;
+with Interfaces;                 use Interfaces;
+with NakedCore.Arch.X86_64.IO;   use NakedCore.Arch.X86_64.IO;
+with NakedCore.Drivers.FB_Console;
 
 package body NakedCore.Drivers.Serial
   with SPARK_Mode => Off
@@ -24,6 +25,7 @@ is
          CPU_Pause;
       end loop;
       Out_8 (Reg_Data, Unsigned_8 (Character'Pos (C)));
+      FB_Console.Put_Char (C);
    end Raw_Put_Char;
 
    procedure Raw_Put_String (S : String) is
@@ -43,6 +45,7 @@ is
       Out_8 (Reg_LCR,  16#03#); --  8 bits, no parity, 1 stop bit (8N1)
       Out_8 (Reg_FCR,  16#C7#); --  Enable & clear 14-byte FIFO
       Out_8 (Reg_MCR,  16#0B#); --  DTR | RTS | OUT2
+      FB_Console.Initialize;
       Spin_Unlock (UART_Lock'Address);
    end Initialize;
 
@@ -113,9 +116,13 @@ is
    end Put_Hex_64;
 
    procedure Try_Read_Byte (B : out Byte; Ready : out Boolean) is
+      LSR : Unsigned_8;
    begin
       Spin_Lock (UART_Lock'Address);
-      if (In_8 (Reg_LSR) and 16#01#) /= 0 then
+      LSR := In_8 (Reg_LSR);
+      --  When no physical COM1 UART exists (e.g. modern UEFI laptops),
+      --  the floating LPC/IO bus reads back 0xFF with DR (bit 0) set.
+      if LSR /= 16#FF# and then (LSR and 16#01#) /= 0 then
          B     := In_8 (Reg_Data);
          Ready := True;
       else
