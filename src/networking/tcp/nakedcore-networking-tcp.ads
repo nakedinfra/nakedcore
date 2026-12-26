@@ -23,7 +23,7 @@ is
 
    Max_TCP_Listeners   : constant := 8;
    Max_TCP_Connections : constant := 1_048_576;
-   Max_Half_Open_Syns  : constant := 512;
+   Max_Half_Open_Syns  : constant := 2_048;
    RX_Window_Capacity  : constant := 8_192;
    RX_Pool_Size        : constant := 512;
    TX_Pool_Size        : constant := 512;
