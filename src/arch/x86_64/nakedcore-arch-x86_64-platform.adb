@@ -672,7 +672,7 @@ package body NakedCore.Arch.X86_64.Platform is
    procedure Discover_Boot_Memory_And_ACPI is
       RSDP_Found : Boolean := False;
    begin
-      if NC_Boot_Magic = 16#36D7_6289# and then NC_Boot_Info_Addr /= 0 then
+      if NC_Boot_Magic = 16#36D7_6289# and then NC_Boot_Info_Addr >= 16#1000# then
          Caps.Boot_Protocol := Boot_Multiboot2;
          declare
             Base      : constant Unsigned_64 := NC_Boot_Info_Addr;
@@ -722,7 +722,7 @@ package body NakedCore.Arch.X86_64.Platform is
             end loop;
          end;
 
-      elsif NC_Boot_Magic = 16#336E_C578# and then NC_Boot_Info_Addr /= 0 then
+      elsif NC_Boot_Magic = 16#336E_C578# and then NC_Boot_Info_Addr >= 16#1000# then
          --  x86 PVH Direct Boot (hvm_start_info)
          Caps.Boot_Protocol := Boot_PVH;
          declare
@@ -735,7 +735,7 @@ package body NakedCore.Arch.X86_64.Platform is
                   MMap_Phys    : constant Unsigned_64 := Mem_Read_64 (Info_Base + 16#28#);
                   MMap_Entries : constant Unsigned_32 := Mem_Read_32 (Info_Base + 16#30#);
                begin
-                  if MMap_Phys /= 0 and then MMap_Entries > 0 and then MMap_Entries <= 128 then
+                  if MMap_Phys >= 16#1000# and then MMap_Entries > 0 and then MMap_Entries <= 128 then
                      for I in 0 .. Natural (MMap_Entries) - 1 loop
                         declare
                            Ent_Base : constant Unsigned_64 :=
