@@ -152,7 +152,10 @@ project NakedCore is
    Opt_Switches := ("-O2");
    case Profile is
       when "debug" =>
-         Opt_Switches := ("-O1", "-g", "-gnata");
+         case Target_Mode is
+            when "baremetal" => Opt_Switches := ("-O1", "-g");
+            when "host"      => Opt_Switches := ("-O1", "-g", "-gnata");
+         end case;
       when "performance" =>
          Opt_Switches := ("-O3");
       when others =>
