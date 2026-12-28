@@ -236,6 +236,9 @@ is
    procedure Find_Free_Slot
      (Eng   : in out TCP_Engine;
       Slot  : out Optional_Conn)
+     with Post => Eng.Conns = Eng'Old.Conns
+                  and then (if Slot /= No_Connection then
+                              Eng.Conns (Slot).State = TCP_Closed)
    is
       Start : constant Natural := Natural (Eng.Free_Hint) - 1;
       Idx   : Connection_ID;
