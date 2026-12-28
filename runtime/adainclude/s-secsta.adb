@@ -23,12 +23,25 @@ package body System.Secondary_Stack is
    AP_Stacks_Base : SSE.Storage_Element
      with Import, Convention => C, External_Name => "ap_stacks_base";
 
+   --  Optional override for kernels running APs on custom >32 KiB stacks
+   --  (e.g. NakedWT 2 MiB per-core trampolines). Weak symbol defaults to null.
+   function Custom_SS_Slot return Integer
+     with Import, Convention => C, External_Name => "nc_custom_ss_slot";
+   pragma Weak_External (Custom_SS_Slot);
+
    function Current_Slot return Core_Slot is
       Probe   : aliased Integer := 0;
       SP_Addr : constant SSE.Integer_Address := SSE.To_Integer (Probe'Address);
       AP_Base : constant SSE.Integer_Address :=
         SSE.To_Integer (AP_Stacks_Base'Address);
+      Ext_S   : Integer;
    begin
+      if Custom_SS_Slot'Address /= Null_Address then
+         Ext_S := Custom_SS_Slot;
+         if Ext_S in Core_Slot then
+            return Core_Slot (Ext_S);
+         end if;
+      end if;
       if SP_Addr >= AP_Base and then SP_Addr < AP_Base + AP_Arena_Bytes then
          return Core_Slot (1 + Natural ((SP_Addr - AP_Base) / AP_Stack_Bytes));
       else
