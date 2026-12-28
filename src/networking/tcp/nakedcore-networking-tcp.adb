@@ -134,6 +134,8 @@ is
    procedure Free_RX_Slot
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID)
+     with Post => (for all K in Connection_ID =>
+                     Eng.Conns (K).State = Eng'Old.Conns (K).State)
    is
       S : constant RX_Slot_ID := Eng.Conns (Conn).RX_Slot;
    begin
@@ -148,6 +150,8 @@ is
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID;
       Ok   : out Boolean)
+     with Post => (for all K in Connection_ID =>
+                     Eng.Conns (K).State = Eng'Old.Conns (K).State)
    is
    begin
       if Eng.Conns (Conn).RX_Slot /= No_RX_Slot then
@@ -169,6 +173,8 @@ is
    procedure Free_TX_Slot
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID)
+     with Post => (for all K in Connection_ID =>
+                     Eng.Conns (K).State = Eng'Old.Conns (K).State)
    is
       S : constant TX_Slot_ID := Eng.Conns (Conn).TX_Slot;
    begin
@@ -183,6 +189,8 @@ is
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID;
       Ok   : out Boolean)
+     with Post => (for all K in Connection_ID =>
+                     Eng.Conns (K).State = Eng'Old.Conns (K).State)
    is
    begin
       if Eng.Conns (Conn).TX_Slot /= No_TX_Slot then
