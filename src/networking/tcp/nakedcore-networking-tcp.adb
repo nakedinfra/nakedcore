@@ -65,6 +65,7 @@ is
    procedure Hash_Insert
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID)
+     with Post => Eng.Conns = Eng'Old.Conns
    is
       Start : constant Hash_Index :=
         Hash_Tuple
@@ -87,6 +88,7 @@ is
    procedure Hash_Remove
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID)
+     with Post => Eng.Conns = Eng'Old.Conns
    is
       Start : constant Hash_Index :=
         Hash_Tuple
@@ -202,6 +204,8 @@ is
      (Eng  : in out TCP_Engine;
       Conn : Connection_ID)
      with Post => Eng.Conns (Conn).State = TCP_Closed
+                  and then (for all K in Connection_ID =>
+                              (if K /= Conn then Eng.Conns (K).State = Eng'Old.Conns (K).State))
    is
    begin
       if Eng.Conns (Conn).State /= TCP_Closed then
