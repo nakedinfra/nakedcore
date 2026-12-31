@@ -309,6 +309,271 @@ is
       return Ready_Flag;
    end Is_Ready;
 
+   procedure Recycle_RX_Descriptor is
+      New_D      : Desc_Index;
+      Avail_Slot : Natural;
+      New_Avail  : Word_16;
+      Buf_Phys   : Phys_Addr;
+      St         : Status_Code;
+   begin
+      Acquire_Free_Descriptor (RX_Tracker, New_D, St);
+      if St = Status_OK and then New_D < Num_RX_Descs then
+         Buf_Phys := Phys_Addr (To_Integer (RX_Buffers (New_D)'Address));
+         Write_HW_Desc (RX_Base_Phys, New_D, Buf_Phys, DMA_Slot_Bytes, Desc_Flag_Write);
+         Submit_To_Device (RX_Tracker, New_D, Avail_Slot, New_Avail, St);
+         if St = Status_OK then
+            Mem_Write_16 (RX_Avail_Phys + 4 + Phys_Addr (Avail_Slot * 2), Word_16 (New_D));
+            DMB_ISH;
+            Mem_Write_16 (RX_Avail_Phys + 2, New_Avail);
+            DSB_ISH;
+            MMIO_Write_32 (Dev_Base + Reg_Queue_Notify, 0);
+         end if;
+      end if;
+   end Recycle_RX_Descriptor;
+
+   procedure Acquire_RX_Slot
+     (Tok      : out DMA_Slot_Token;
+      Received : out Boolean)
+   is
+      HW_Used : Word_16;
+   begin
+      Tok      := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+      Received := False;
+
+      if not Ready_Flag then
+         return;
+      end if;
+
+      DMB_ISH;
+      HW_Used := Mem_Read_16 (RX_Used_Phys + 2);
+      if HW_Used = RX_Tracker.Last_Used_Idx then
+         return;
+      end if;
+
+      declare
+         Slot_P    : constant Phys_Addr :=
+           RX_Used_Phys + 4
+           + Phys_Addr (Natural (RX_Tracker.Last_Used_Idx) mod RX_Tracker.Hardware_Q_Size) * 8;
+         Raw_ID    : constant Word_32 := Mem_Read_32 (Slot_P);
+         Total_Len : constant Natural := Natural (Mem_Read_32 (Slot_P + 4));
+         Valid_D   : Desc_Index;
+         St        : Status_Code;
+      begin
+         Complete_From_Device (RX_Tracker, Raw_ID, Valid_D, St);
+         if St /= Status_OK or else Valid_D >= Num_RX_Descs then
+            return;
+         end if;
+
+         if Total_Len > Net_Hdr_Bytes then
+            declare
+               Eth_Len : constant Natural := Total_Len - Net_Hdr_Bytes;
+               Bounded : constant Natural :=
+                 (if Eth_Len > Max_Ethernet_Frame_Bytes
+                  then Max_Ethernet_Frame_Bytes
+                  else Eth_Len);
+            begin
+               Tok := (Valid => True, Slot_Idx => Natural (Valid_D), Frame_Len => Bounded);
+               Received := True;
+               return;
+            end;
+         end if;
+
+         if Zero_Wipe_On_Release then
+            for I in 1 .. Net_Hdr_Bytes loop
+               RX_Buffers (Valid_D) (I) := 0;
+            end loop;
+         end if;
+         Recycle_RX_Descriptor;
+      end;
+   end Acquire_RX_Slot;
+
+   procedure Read_RX_Slot
+     (Tok     : DMA_Slot_Token;
+      Offset  : Positive;
+      Count   : Natural;
+      Out_Buf : out Byte_Array;
+      Status  : out Status_Code)
+   is
+   begin
+      Out_Buf := (others => 0);
+      if not Tok.Valid or else Tok.Slot_Idx >= Num_RX_Descs then
+         Status := Status_Invalid_Argument;
+         return;
+      end if;
+      if Count = 0 then
+         Status := Status_OK;
+         return;
+      end if;
+      if Offset > Tok.Frame_Len
+        or else Count > Tok.Frame_Len - Offset + 1
+      then
+         Status := Status_Invalid_Argument;
+         return;
+      end if;
+
+      declare
+         D : constant Desc_Index := Desc_Index (Tok.Slot_Idx);
+      begin
+         for I in 0 .. Count - 1 loop
+            Out_Buf (Out_Buf'First + I) :=
+              RX_Buffers (D) (Net_Hdr_Bytes + Offset + I);
+         end loop;
+      end;
+      Status := Status_OK;
+   end Read_RX_Slot;
+
+   procedure Release_RX_Slot
+     (Tok : in out DMA_Slot_Token)
+   is
+   begin
+      if not Tok.Valid or else Tok.Slot_Idx >= Num_RX_Descs then
+         Tok := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+         return;
+      end if;
+
+      if Zero_Wipe_On_Release then
+         declare
+            D        : constant Desc_Index := Desc_Index (Tok.Slot_Idx);
+            Wipe_Len : constant Natural :=
+              (if Net_Hdr_Bytes + Tok.Frame_Len > DMA_Slot_Bytes
+               then DMA_Slot_Bytes
+               else Net_Hdr_Bytes + Tok.Frame_Len);
+         begin
+            for I in 1 .. Wipe_Len loop
+               RX_Buffers (D) (I) := 0;
+            end loop;
+         end;
+      end if;
+
+      Tok := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+      Recycle_RX_Descriptor;
+   end Release_RX_Slot;
+
+   procedure Acquire_TX_Slot
+     (Tok    : out DMA_Slot_Token;
+      Status : out Status_Code)
+   is
+      D  : Desc_Index;
+      St : Status_Code;
+   begin
+      Tok := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+      if not Ready_Flag then
+         Status := Status_Not_Initialized;
+         return;
+      end if;
+
+      Reclaim_Completed_TX;
+      Acquire_Free_Descriptor (TX_Tracker, D, St);
+      if St /= Status_OK or else D >= Num_TX_Descs then
+         for Spin in 1 .. 50_000 loop
+            pragma Unreferenced (Spin);
+            Reclaim_Completed_TX;
+            Acquire_Free_Descriptor (TX_Tracker, D, St);
+            exit when St = Status_OK;
+            CPU_Yield;
+         end loop;
+         if St /= Status_OK or else D >= Num_TX_Descs then
+            Status := Status_Capacity_Reached;
+            return;
+         end if;
+      end if;
+
+      for I in 1 .. Net_Hdr_Bytes loop
+         TX_Buffers (D) (I) := 0;
+      end loop;
+      Tok    := (Valid => True, Slot_Idx => Natural (D), Frame_Len => 0);
+      Status := Status_OK;
+   end Acquire_TX_Slot;
+
+   procedure Write_TX_Slot
+     (Tok    : in out DMA_Slot_Token;
+      Offset : Positive;
+      Data   : Byte_Array;
+      Status : out Status_Code)
+   is
+      End_Pos : Natural;
+   begin
+      if not Tok.Valid or else Tok.Slot_Idx >= Num_TX_Descs then
+         Status := Status_Invalid_Argument;
+         return;
+      end if;
+      if Data'Length = 0 then
+         Status := Status_OK;
+         return;
+      end if;
+      if Offset > Max_Ethernet_Frame_Bytes
+        or else Data'Length > Max_Ethernet_Frame_Bytes - Offset + 1
+      then
+         Status := Status_Invalid_Argument;
+         return;
+      end if;
+
+      declare
+         D : constant Desc_Index := Desc_Index (Tok.Slot_Idx);
+      begin
+         for I in 0 .. Data'Length - 1 loop
+            TX_Buffers (D) (Net_Hdr_Bytes + Offset + I) :=
+              Data (Data'First + I);
+         end loop;
+      end;
+      End_Pos := Offset + Data'Length - 1;
+      if End_Pos > Tok.Frame_Len then
+         Tok.Frame_Len := End_Pos;
+      end if;
+      Status := Status_OK;
+   end Write_TX_Slot;
+
+   procedure Submit_TX_Slot
+     (Tok    : in out DMA_Slot_Token;
+      Status : out Status_Code)
+   is
+      Avail_Slot : Natural;
+      New_Avail  : Word_16;
+      St         : Status_Code;
+      DMA_Len    : Natural;
+      Buf_Phys   : Phys_Addr;
+   begin
+      if not Tok.Valid or else Tok.Slot_Idx >= Num_TX_Descs
+        or else Tok.Frame_Len = 0
+        or else Tok.Frame_Len > Max_Ethernet_Frame_Bytes
+      then
+         Tok    := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+         Status := Status_Invalid_Argument;
+         return;
+      end if;
+
+      declare
+         D : constant Desc_Index := Desc_Index (Tok.Slot_Idx);
+      begin
+         DMA_Len := Net_Hdr_Bytes + Tok.Frame_Len;
+         if DMA_Len < Net_Hdr_Bytes + 60 then
+            for Pad in DMA_Len + 1 .. Net_Hdr_Bytes + 60 loop
+               TX_Buffers (D) (Pad) := 0;
+            end loop;
+            DMA_Len := Net_Hdr_Bytes + 60;
+         end if;
+
+         Buf_Phys := Phys_Addr (To_Integer (TX_Buffers (D)'Address));
+         Write_HW_Desc (TX_Base_Phys, D, Buf_Phys, Word_32 (DMA_Len), 0);
+
+         Submit_To_Device (TX_Tracker, D, Avail_Slot, New_Avail, St);
+         Tok := (Valid => False, Slot_Idx => 0, Frame_Len => 0);
+         if St /= Status_OK then
+            Status := Status_Device_Error;
+            return;
+         end if;
+
+         Mem_Write_16 (TX_Avail_Phys + 4 + Phys_Addr (Avail_Slot * 2), Word_16 (D));
+         DMB_ISH;
+         Mem_Write_16 (TX_Avail_Phys + 2, New_Avail);
+         DSB_ISH;
+         MMIO_Write_32 (Dev_Base + Reg_Queue_Notify, 1);
+
+         Reclaim_Completed_TX;
+         Status := Status_OK;
+      end;
+   end Submit_TX_Slot;
+
    procedure Poll_Receive
      (Frame_Buf : out Byte_Array;
       Frame_Len : out Natural;
