@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="NakedCore logo" width="128" height="128" />
+</p>
+
 # NakedCore — Formally Verifiable Bare-Metal Infrastructure Framework
 
 **No general-purpose OS. No unnecessary abstractions. Just the infrastructure your application needs.**
